@@ -4,6 +4,9 @@
 # __PLACEHOLDERS__ are replaced by providers/hetzner/provision.sh before the
 # file is passed to `hcloud server create --user-data-from-file`.
 #
+# Keep in sync with providers/digitalocean/cloud-init.yml: the ONLY intended
+# difference is the metadata endpoint used to discover the public IP.
+#
 # Everything below runs exactly once, on first boot. Progress and errors land
 # in /var/log/cloud-init-output.log on the server.
 

@@ -2,10 +2,12 @@
 #
 # vibe2prod — single entrypoint.
 #
-#   ./deploy.sh hetzner   fresh Hetzner account -> live HTTPS app
-#   ./deploy.sh local     run the same stack on your machine
+#   ./deploy.sh hetzner        fresh Hetzner account -> live HTTPS app
+#   ./deploy.sh digitalocean   same, on DigitalOcean
+#   ./deploy.sh local          run the same stack on your machine
 #
-# Dependencies: bash, curl, ssh, hcloud (hetzner mode), docker (local mode).
+# Dependencies: bash, curl, ssh, docker (local mode),
+# hcloud (hetzner mode), doctl (digitalocean mode).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,10 +24,12 @@ usage() {
 vibe2prod — from a fresh cloud account to a live HTTPS app in one command.
 
 Usage:
-  ./deploy.sh hetzner   Provision a Hetzner Cloud server and deploy the stack
-  ./deploy.sh local     Run the stack locally with docker compose
-  ./deploy.sh destroy   Delete the Hetzner server, firewall and SSH key
-  ./deploy.sh help      Show this help
+  ./deploy.sh hetzner        Provision a Hetzner Cloud server and deploy the stack
+  ./deploy.sh digitalocean   Provision a DigitalOcean droplet and deploy the stack
+  ./deploy.sh local          Run the stack locally with docker compose
+  ./deploy.sh destroy [hetzner|digitalocean]
+                             Delete the server, firewall and SSH key (default: hetzner)
+  ./deploy.sh help           Show this help
 
 Configuration lives in .env (created from .env.example on first run).
 EOF
@@ -95,19 +99,19 @@ print_banner() {
   info "─────────────────────────────────────────────"
 }
 
-cmd_hetzner() {
+# Everything after provisioning is provider-independent: the provider script
+# hands over an IP (its stdout contract) and the rest is DNS + health polling.
+deploy_with() {
+  local provision_script="$1"
   require_cmd curl
   require_cmd ssh
-  require_cmd hcloud "Install it: https://github.com/hetznercloud/cli#installation"
-  hcloud server list >/dev/null 2>&1 \
-    || fail "hcloud is not authenticated. Export HCLOUD_TOKEN or run 'hcloud context create vibe2prod'."
 
   load_env
   ensure_postgres_password
 
   local server_ip start elapsed domain
   start="$(date +%s)"
-  server_ip="$("$REPO_ROOT/providers/hetzner/provision.sh")"
+  server_ip="$("$provision_script")"
   [[ -n "$server_ip" ]] || fail "Provisioning did not return a server IP"
 
   domain="${DOMAIN:-auto}"
@@ -132,6 +136,20 @@ cmd_hetzner() {
 
   elapsed=$(( $(date +%s) - start ))
   print_banner "$domain" "$server_ip" "$elapsed"
+}
+
+cmd_hetzner() {
+  require_cmd hcloud "Install it: https://github.com/hetznercloud/cli#installation"
+  hcloud server list >/dev/null 2>&1 \
+    || fail "hcloud is not authenticated. Export HCLOUD_TOKEN or run 'hcloud context create vibe2prod'."
+  deploy_with "$REPO_ROOT/providers/hetzner/provision.sh"
+}
+
+cmd_digitalocean() {
+  require_cmd doctl "Install it: https://docs.digitalocean.com/reference/doctl/how-to/install/"
+  doctl account get >/dev/null 2>&1 \
+    || fail "doctl is not authenticated. Run 'doctl auth init' or export DIGITALOCEAN_ACCESS_TOKEN."
+  deploy_with "$REPO_ROOT/providers/digitalocean/provision.sh"
 }
 
 cmd_local() {
@@ -168,17 +186,9 @@ cmd_local() {
   info "─────────────────────────────────────────────"
 }
 
-cmd_destroy() {
-  require_cmd hcloud "Install it: https://github.com/hetznercloud/cli#installation"
-  hcloud server list >/dev/null 2>&1 \
-    || fail "hcloud is not authenticated. Export HCLOUD_TOKEN or run 'hcloud context create vibe2prod'."
-
-  load_env
-  local server_name="${SERVER_NAME:-vibe2prod}"
-  local firewall_name="${FIREWALL_NAME:-$server_name}"
-  local ssh_key_name="${SSH_KEY_NAME:-vibe2prod}"
-
-  warn "This deletes the following Hetzner resources — the server's disk and"
+confirm_destroy() {
+  local provider="$1" server_name="$2" firewall_name="$3" ssh_key_name="$4"
+  warn "This deletes the following $provider resources — the server's disk and"
   warn "EVERYTHING on it (database included) are gone for good:"
   warn "  server   : $server_name"
   warn "  firewall : $firewall_name"
@@ -189,6 +199,18 @@ cmd_destroy() {
   # easy an accident for an irreversible delete.
   read -r -p "Type the server name to confirm: " answer
   [[ "$answer" == "$server_name" ]] || fail "Confirmation did not match '$server_name' — nothing deleted."
+}
+
+destroy_hetzner() {
+  require_cmd hcloud "Install it: https://github.com/hetznercloud/cli#installation"
+  hcloud server list >/dev/null 2>&1 \
+    || fail "hcloud is not authenticated. Export HCLOUD_TOKEN or run 'hcloud context create vibe2prod'."
+
+  load_env
+  local server_name="${SERVER_NAME:-vibe2prod}"
+  local firewall_name="${FIREWALL_NAME:-$server_name}"
+  local ssh_key_name="${SSH_KEY_NAME:-vibe2prod}"
+  confirm_destroy "Hetzner" "$server_name" "$firewall_name" "$ssh_key_name"
 
   if hcloud server describe "$server_name" >/dev/null 2>&1; then
     info "Deleting server '$server_name'"
@@ -211,11 +233,56 @@ cmd_destroy() {
   info "Done. Re-run ./deploy.sh hetzner to start from scratch."
 }
 
+destroy_digitalocean() {
+  require_cmd doctl "Install it: https://docs.digitalocean.com/reference/doctl/how-to/install/"
+  doctl account get >/dev/null 2>&1 \
+    || fail "doctl is not authenticated. Run 'doctl auth init' or export DIGITALOCEAN_ACCESS_TOKEN."
+
+  load_env
+  local server_name="${SERVER_NAME:-vibe2prod}"
+  local firewall_name="${FIREWALL_NAME:-$server_name}"
+  local ssh_key_name="${SSH_KEY_NAME:-vibe2prod}"
+  confirm_destroy "DigitalOcean" "$server_name" "$firewall_name" "$ssh_key_name"
+
+  local id
+  id="$(doctl compute droplet list --format ID,Name --no-header | awk -v n="$server_name" '$2 == n { print $1; exit }')"
+  if [[ -n "$id" ]]; then
+    info "Deleting droplet '$server_name'"
+    doctl compute droplet delete -f "$id"
+  else
+    warn "Droplet '$server_name' not found — skipping"
+  fi
+  id="$(doctl compute firewall list --format ID,Name --no-header | awk -v n="$firewall_name" '$2 == n { print $1; exit }')"
+  if [[ -n "$id" ]]; then
+    info "Deleting firewall '$firewall_name'"
+    doctl compute firewall delete -f "$id"
+  else
+    warn "Firewall '$firewall_name' not found — skipping"
+  fi
+  id="$(doctl compute ssh-key list --format ID,Name --no-header | awk -v n="$ssh_key_name" '$2 == n { print $1; exit }')"
+  if [[ -n "$id" ]]; then
+    info "Deleting SSH key '$ssh_key_name'"
+    doctl compute ssh-key delete -f "$id"
+  else
+    warn "SSH key '$ssh_key_name' not found — skipping"
+  fi
+  info "Done. Re-run ./deploy.sh digitalocean to start from scratch."
+}
+
+cmd_destroy() {
+  case "${1:-hetzner}" in
+    hetzner)      destroy_hetzner ;;
+    digitalocean) destroy_digitalocean ;;
+    *) fail "Unknown provider: $1 (expected: hetzner or digitalocean)" ;;
+  esac
+}
+
 main() {
   case "${1:-help}" in
-    hetzner) cmd_hetzner ;;
-    local)   cmd_local ;;
-    destroy) cmd_destroy ;;
+    hetzner)      cmd_hetzner ;;
+    digitalocean) cmd_digitalocean ;;
+    local)        cmd_local ;;
+    destroy)      cmd_destroy "${2:-}" ;;
     help|-h|--help) usage ;;
     *) usage; fail "Unknown command: $1" ;;
   esac
