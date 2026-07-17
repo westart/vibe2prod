@@ -18,18 +18,22 @@ jobs:
           sudo apt-get install -y -qq shellcheck
           git ls-files '*.sh' | xargs shellcheck
 
-      # The most critical script in the repo is embedded in cloud-init.yml and
-      # is not a *.sh file — extract it so shellcheck sees it too.
-      - name: shellcheck the embedded bootstrap
+      # The most critical script in the repo is embedded in each provider's
+      # cloud-init.yml and is not a *.sh file — extract it so shellcheck
+      # sees it too.
+      - name: shellcheck the embedded bootstraps
         run: |
           python3 - <<'EOF'
-          import yaml
-          doc = yaml.safe_load(open("providers/hetzner/cloud-init.yml"))
-          [entry] = [f for f in doc["write_files"]
-                     if f["path"] == "/usr/local/bin/vibe2prod-bootstrap"]
-          open("/tmp/vibe2prod-bootstrap.sh", "w").write(entry["content"])
+          import glob, yaml
+          for path in sorted(glob.glob("providers/*/cloud-init.yml")):
+              provider = path.split("/")[1]
+              doc = yaml.safe_load(open(path))
+              [entry] = [f for f in doc["write_files"]
+                         if f["path"] == "/usr/local/bin/vibe2prod-bootstrap"]
+              open(f"/tmp/bootstrap-{provider}.sh", "w").write(entry["content"])
+              print(f"extracted {path}")
           EOF
-          shellcheck /tmp/vibe2prod-bootstrap.sh
+          shellcheck /tmp/bootstrap-*.sh
 
       - name: hadolint
         uses: hadolint/hadolint-action@v3.1.0
@@ -44,9 +48,11 @@ jobs:
       # silently on first boot.
       - name: cloud-init schema
         run: |
-          python3 -c "import yaml; yaml.safe_load(open('providers/hetzner/cloud-init.yml'))"
           sudo apt-get install -y -qq cloud-init
-          sudo cloud-init schema --config-file providers/hetzner/cloud-init.yml
+          for f in providers/*/cloud-init.yml; do
+            python3 -c "import yaml, sys; yaml.safe_load(open(sys.argv[1]))" "$f"
+            sudo cloud-init schema --config-file "$f"
+          done
 
   # Boot the real stack and require a live Postgres round trip — lint cannot
   # catch functional regressions (Traefik/Docker API mismatches, the PG18
