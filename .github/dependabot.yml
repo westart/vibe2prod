@@ -1,0 +1,27 @@
+# Keeps the pinned images and actions fresh. Version pins are deliberate
+# (see docker-compose.yml: an outdated Traefik tag already caused a real
+# outage) — this automates the bumping, review stays human.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  # Dockerfile base image (node:22-alpine)
+  - package-ecosystem: docker
+    directory: /common/app
+    schedule:
+      interval: weekly
+
+  # Images referenced in docker-compose.yml (traefik, postgres)
+  - package-ecosystem: docker-compose
+    directory: /common
+    schedule:
+      interval: weekly
+
+  # Demo app dependencies (pg)
+  - package-ecosystem: npm
+    directory: /common/app
+    schedule:
+      interval: weekly

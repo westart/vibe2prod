@@ -18,6 +18,19 @@ jobs:
           sudo apt-get install -y -qq shellcheck
           git ls-files '*.sh' | xargs shellcheck
 
+      # The most critical script in the repo is embedded in cloud-init.yml and
+      # is not a *.sh file — extract it so shellcheck sees it too.
+      - name: shellcheck the embedded bootstrap
+        run: |
+          python3 - <<'EOF'
+          import yaml
+          doc = yaml.safe_load(open("providers/hetzner/cloud-init.yml"))
+          [entry] = [f for f in doc["write_files"]
+                     if f["path"] == "/usr/local/bin/vibe2prod-bootstrap"]
+          open("/tmp/vibe2prod-bootstrap.sh", "w").write(entry["content"])
+          EOF
+          shellcheck /tmp/vibe2prod-bootstrap.sh
+
       - name: hadolint
         uses: hadolint/hadolint-action@v3.1.0
         with:
@@ -26,5 +39,46 @@ jobs:
       - name: docker compose config
         run: docker compose --env-file .env.example -f common/docker-compose.yml config -q
 
-      - name: cloud-init is valid YAML
-        run: python3 -c "import yaml; yaml.safe_load(open('providers/hetzner/cloud-init.yml'))"
+      # `yaml.safe_load` only proves it is YAML; the cloud-init schema check
+      # catches misspelled/misplaced cloud-config keys, which otherwise fail
+      # silently on first boot.
+      - name: cloud-init schema
+        run: |
+          python3 -c "import yaml; yaml.safe_load(open('providers/hetzner/cloud-init.yml'))"
+          sudo apt-get install -y -qq cloud-init
+          sudo cloud-init schema --config-file providers/hetzner/cloud-init.yml
+
+  # Boot the real stack and require a live Postgres round trip — lint cannot
+  # catch functional regressions (Traefik/Docker API mismatches, the PG18
+  # data mount, compose env precedence... all past real-world failures).
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: prepare .env
+        run: |
+          cp .env.example .env
+          sed -i 's/^DOMAIN=auto$/DOMAIN=localhost/' .env
+          sed -i 's/^ACME_EMAIL=$/ACME_EMAIL=ci@localhost/' .env
+          sed -i 's/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=ci-only-throwaway/' .env
+
+      - name: start the stack
+        run: docker compose --env-file .env -f common/docker-compose.yml up -d --build
+
+      - name: wait for /health (real Postgres round trip)
+        run: |
+          for i in $(seq 1 36); do
+            # -k: no Let's Encrypt in CI, Traefik serves its self-signed cert.
+            if body="$(curl -kfsS --max-time 5 https://localhost/health)"; then
+              echo "$body"
+              echo "$body" | grep -q '"postgres":"connected"' && exit 0
+            fi
+            sleep 5
+          done
+          echo "App never became healthy" >&2
+          exit 1
+
+      - name: stack logs (on failure)
+        if: failure()
+        run: docker compose --env-file .env -f common/docker-compose.yml logs
