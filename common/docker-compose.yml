@@ -16,6 +16,11 @@ x-logging: &default-logging
     max-size: "10m"
     max-file: "3"
 
+# Blocks privilege escalation via setuid binaries inside the containers.
+# Dropping privileges still works (postgres steps down from root via su-exec).
+x-security: &default-security
+  - no-new-privileges:true
+
 services:
   traefik:
     # v3.6+ required: older tags ship a docker client pinned to API 1.24,
@@ -24,6 +29,7 @@ services:
     image: traefik:v3.6
     restart: unless-stopped
     logging: *default-logging
+    security_opt: *default-security
     command:
       - --log.level=INFO
       - --api.dashboard=false
@@ -54,6 +60,7 @@ services:
     build: ./app
     restart: unless-stopped
     logging: *default-logging
+    security_opt: *default-security
     environment:
       PORT: "3000"
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
@@ -81,6 +88,7 @@ services:
     image: postgres:18-alpine
     restart: unless-stopped
     logging: *default-logging
+    security_opt: *default-security
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
