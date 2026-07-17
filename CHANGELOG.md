@@ -32,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- README rewritten: technical and direct — exact provisioning steps, stack
+  table, the bring-your-own-app contract, an operations table and a full
+  `.env` reference. SECURITY.md now lists what is actually enforced (sshd,
+  firewall layers, fail2ban thresholds, TLS, container policy) next to the
+  known trade-offs.
 - `update.sh` verifies `/health` after the container swap and prints the app
   logs plus a rollback command if the new build is broken.
 - `deploy.sh hetzner` fetches the cloud-init log tail over SSH when the
