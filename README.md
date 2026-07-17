@@ -7,6 +7,11 @@
 From a fresh cloud account to your app live on HTTPS — one command, under 5 minutes.
 No Terraform, no Kubernetes, no sysadmin degree: bash, cloud-init and Docker, engineered by people who run servers for a living.
 
+vibe2prod is the open-source foundation of [systemconfig.it](https://systemconfig.it)
+products, designed and maintained by [Marco Serritella](https://serritella.cloud).
+Free for everyone, hardened like production — because for us it is production:
+the same configuration in this repo runs the real thing.
+
 <!-- TODO: asciinema/GIF demo -->
 <!-- [![demo](docs/demo.gif)](https://asciinema.org/...) -->
 
@@ -32,9 +37,10 @@ Want to try the stack on your machine first? `./deploy.sh local` (requires Docke
 - **Traefik v3** — automatic TLS via Let's Encrypt (HTTP-01), 80→443 redirect, security headers, TLS ≥ 1.2. Dashboard disabled.
 - **Demo Node.js app** — plain `node:http`, multi-stage build, slim non-root image. `GET /` serves a landing page, `GET /health` runs a real query against Postgres. Meant to be thrown away — see below.
 - **Postgres 18** — named volume, healthcheck, password auto-generated into your `.env`.
-- All containers: `restart: unless-stopped`, log rotation capped at 10 MB × 3 files.
+- All containers: `restart: unless-stopped`, `no-new-privileges`, log rotation capped at 10 MB × 3 files.
 - `common/scripts/backup-db.sh` — `pg_dump` with 7-day rotation, cron-ready.
-- `common/scripts/update.sh` — pull + rebuild + redeploy, build happens before the swap.
+- `common/scripts/restore-db.sh` — restore a backup (drop + recreate + import, with confirmation).
+- `common/scripts/update.sh` — pull + rebuild + redeploy; builds before the swap, verifies `/health` after it and tells you how to roll back if the new build is broken.
 
 **Server hardening** (in `providers/hetzner/cloud-init.yml`):
 
@@ -68,9 +74,10 @@ The default server is a Hetzner **CX23** (2 vCPU, 4 GB RAM, 40 GB SSD): roughly 
 
 ## Troubleshooting
 
-- Deploy timed out? `ssh deploy@<server-ip>` then `sudo tail -n 100 /var/log/cloud-init-output.log`.
+- Deploy timed out? The script now fetches the tail of the cloud-init log for you. For the full picture: `ssh deploy@<server-ip>` then `sudo tail -n 100 /var/log/cloud-init-output.log`.
 - Stack logs: `cd /opt/vibe2prod && docker compose --env-file .env -f common/docker-compose.yml logs -f`.
-- Re-running `./deploy.sh hetzner` is safe: existing resources are detected and skipped. To start over: `hcloud server delete vibe2prod` and run it again.
+- Re-running `./deploy.sh hetzner` is safe: existing resources are detected and skipped.
+- To tear everything down (server, firewall, SSH key — **including the database**): `./deploy.sh destroy`. It asks you to type the server name before touching anything. Then `./deploy.sh hetzner` starts from scratch.
 
 ## Roadmap
 
@@ -92,10 +99,18 @@ reviewed, tested and signed off by a human who runs servers for a living. The
 hard-won gotchas documented in this repo (Traefik vs Docker 29, the PG18 data
 mount, compose env precedence) came from real debugging, not from a prompt.
 
+## Security
+
+Hardened by default — key-only SSH, deny-all firewall, fail2ban, unattended
+patches, TLS ≥ 1.2, `no-new-privileges` containers — and open about its
+trade-offs: read [SECURITY.md](SECURITY.md) before customizing, and use it to
+report vulnerabilities (private reporting preferred).
+
 ## License
 
-[MIT](LICENSE) © Westart — Marco Serritella
+[MIT](LICENSE) © Westart — [Marco Serritella](https://serritella.cloud)
 
 ---
 
-Need this done for you, hardened and maintained? → [systemconfig.it](https://systemconfig.it)
+vibe2prod powers [systemconfig.it](https://systemconfig.it) products. Need
+this done for you, hardened and maintained? → [systemconfig.it](https://systemconfig.it)

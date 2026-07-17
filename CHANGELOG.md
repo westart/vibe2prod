@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `./deploy.sh destroy`: tears down the Hetzner server, firewall and SSH key
+  after a typed confirmation (the disk — database included — is gone for good).
+- `common/scripts/restore-db.sh`: restore a `backup-db.sh` dump (drop +
+  recreate + import, with typed confirmation and gzip integrity check).
+- CI smoke test: boots the full stack (Traefik → app → Postgres 18) on every
+  push/PR and requires `/health` to answer with a real Postgres round trip.
+- CI now shellchecks the bootstrap script embedded in `cloud-init.yml` and
+  validates the file against the cloud-config schema (not just YAML syntax).
+- Dependabot: weekly bumps for Docker images (Traefik, Postgres, Node),
+  GitHub Actions and the demo app's npm dependencies.
+- SECURITY.md documents the known trade-offs: Docker publishing bypasses ufw
+  (the cloud firewall is the authoritative layer), the Traefik Docker-socket
+  mount, and where secrets live.
+
+### Changed
+
+- `update.sh` verifies `/health` after the container swap and prints the app
+  logs plus a rollback command if the new build is broken.
+- `deploy.sh hetzner` fetches the cloud-init log tail over SSH when the
+  deploy times out, instead of only telling you how to do it.
+- First-boot bootstrap retries network steps (Docker GPG key, apt, git clone,
+  metadata) — a single hiccup no longer forces a server recreate.
+
+### Security
+
+- All containers now run with `no-new-privileges`, blocking privilege
+  escalation via setuid binaries inside the containers.
+
 ## [0.1.0] - 2026-06-11
 
 First public release: fresh Hetzner Cloud account → demo app live on HTTPS in

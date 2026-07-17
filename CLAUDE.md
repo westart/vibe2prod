@@ -11,18 +11,21 @@ vibe2prod is a push-to-deploy boilerplate: one command takes a fresh Hetzner Clo
 ```sh
 ./deploy.sh local      # run the full stack locally (Docker required; self-signed cert)
 ./deploy.sh hetzner    # provision a Hetzner server + deploy (needs HCLOUD_TOKEN + hcloud CLI)
+./deploy.sh destroy    # delete the Hetzner server/firewall/SSH key (typed confirmation)
 ```
 
-CI (`.github/workflows/ci.yml`) runs four checks; run them locally before pushing:
+CI (`.github/workflows/ci.yml`) has a lint job and a smoke job. The lint checks, runnable locally:
 
 ```sh
 git ls-files '*.sh' | xargs shellcheck
+# also shellchecks the bootstrap embedded in cloud-init.yml (extracted via python3+yaml)
 hadolint common/app/Dockerfile
 docker compose --env-file .env.example -f common/docker-compose.yml config -q
 python3 -c "import yaml; yaml.safe_load(open('providers/hetzner/cloud-init.yml'))"
+cloud-init schema --config-file providers/hetzner/cloud-init.yml
 ```
 
-There are no unit tests. "Testing" a change means `./deploy.sh local` and checking `https://localhost/health`, or a full Hetzner deploy.
+The smoke job boots the real stack and requires `https://localhost/health` to report `"postgres":"connected"` — a functional regression fails CI even if lint passes. There are no unit tests beyond that; deeper testing means `./deploy.sh local` or a full Hetzner deploy.
 
 ## Architecture
 
@@ -32,7 +35,7 @@ Deploy flow: `deploy.sh hetzner` → loads/creates `.env`, generates `POSTGRES_P
 
 - `providers/hetzner/provision.sh` — idempotent; re-runs detect existing resources. **Contract: stdout is ONLY the server IP** (deploy.sh captures it); all logging goes to stderr. New providers must follow this pattern.
 - `providers/hetzner/cloud-init.yml` — a sed template: `__PLACEHOLDERS__` are substituted by `render_user_data()` in provision.sh using `|` as the sed delimiter. Values therefore must not contain `|`, and `.env` values must not contain spaces or quotes. Cloud-init runs exactly once, on first boot — changing it has no effect on an existing server (`hcloud server delete` to start over). Server-side logs: `/var/log/cloud-init-output.log`.
-- `common/` — everything deployed to the server. `docker-compose.yml` defines traefik/app/db; `DOMAIN=auto` is rewritten to `<ip-with-dashes>.sslip.io` by the bootstrap. `scripts/update.sh` is the deployment pipeline (git pull + build + swap, run on the server); `scripts/backup-db.sh` is the cron-ready pg_dump.
+- `common/` — everything deployed to the server. `docker-compose.yml` defines traefik/app/db; `DOMAIN=auto` is rewritten to `<ip-with-dashes>.sslip.io` by the bootstrap. `scripts/update.sh` is the deployment pipeline (git pull + build + swap + post-swap health check, run on the server); `scripts/backup-db.sh` is the cron-ready pg_dump and `scripts/restore-db.sh` its counterpart (drop + recreate + import).
 - `common/app/` — throwaway demo app (plain `node:http` + `pg`); users replace it with their own, keeping a Dockerfile that listens on port 3000. It receives `DATABASE_URL` and should implement `/health` (the deploy script polls it).
 
 ## Hard-won constraints (do not "simplify" these away)
