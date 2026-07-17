@@ -28,6 +28,13 @@ export HCLOUD_TOKEN=your-token-here
 
 That's it. The script provisions a server, hardens it, deploys the stack, and prints a working `https://` URL when `/health` confirms the app is talking to Postgres. No domain needed — without one you get a free `https://<ip>.sslip.io` URL with a real Let's Encrypt certificate.
 
+Prefer DigitalOcean? Same deal with a [DO account](https://www.digitalocean.com/), an [API token](https://docs.digitalocean.com/reference/api/create-personal-access-token/) and [doctl](https://docs.digitalocean.com/reference/doctl/how-to/install/):
+
+```sh
+doctl auth init          # or: export DIGITALOCEAN_ACCESS_TOKEN=your-token-here
+./deploy.sh digitalocean
+```
+
 Want to try the stack on your machine first? `./deploy.sh local` (requires Docker).
 
 ## What you get
@@ -70,20 +77,24 @@ Already deployed? SSH in and run `/opt/vibe2prod/common/scripts/update.sh` after
 
 ## Costs
 
-The default server is a Hetzner **CX23** (2 vCPU, 4 GB RAM, 40 GB SSD): roughly **€4/month** including the IPv4 address at the time of writing. Check [current pricing](https://www.hetzner.com/cloud#pricing). Backups, snapshots and traffic overages are extra; the default deploy uses none of them.
+The default Hetzner server is a **CX23** (2 vCPU, 4 GB RAM, 40 GB SSD): roughly **€4/month** including the IPv4 address at the time of writing. Check [current pricing](https://www.hetzner.com/cloud#pricing).
+
+The default DigitalOcean droplet is a **s-1vcpu-2gb** (1 vCPU, 2 GB RAM, 50 GB SSD): roughly **$12/month** at the time of writing — check [current pricing](https://www.digitalocean.com/pricing/droplets) and set `DROPLET_SIZE` in `.env` to taste.
+
+Backups, snapshots and traffic overages are extra on both; the default deploy uses none of them.
 
 ## Troubleshooting
 
 - Deploy timed out? The script now fetches the tail of the cloud-init log for you. For the full picture: `ssh deploy@<server-ip>` then `sudo tail -n 100 /var/log/cloud-init-output.log`.
 - Stack logs: `cd /opt/vibe2prod && docker compose --env-file .env -f common/docker-compose.yml logs -f`.
 - Re-running `./deploy.sh hetzner` is safe: existing resources are detected and skipped.
-- To tear everything down (server, firewall, SSH key — **including the database**): `./deploy.sh destroy`. It asks you to type the server name before touching anything. Then `./deploy.sh hetzner` starts from scratch.
+- To tear everything down (server, firewall, SSH key — **including the database**): `./deploy.sh destroy` (Hetzner) or `./deploy.sh destroy digitalocean`. It asks you to type the server name before touching anything. Then re-deploy to start from scratch.
 
 ## Roadmap
 
 Tracked as [issues](https://github.com/westart/vibe2prod/issues):
 
-- **v0.2.0** — DigitalOcean provider (`./deploy.sh digitalocean`)
+- ~~**v0.2.0** — DigitalOcean provider (`./deploy.sh digitalocean`)~~ — shipped
 - Off-site backups to S3-compatible storage (Hetzner Object Storage, DO Spaces)
 - Optional monitoring (uptime + basic host metrics, opt-in)
 - Non-Node demo app variants (static site, Python, Go)

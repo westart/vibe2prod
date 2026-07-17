@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- DigitalOcean provider: `./deploy.sh digitalocean` (and
+  `./deploy.sh destroy digitalocean`). Idempotent `providers/digitalocean/`
+  following the Hetzner pattern: SSH key upload, cloud firewall (with the
+  outbound allow rules DO firewalls require), droplet + first-boot hardening
+  via cloud-init, size validated against the live catalog. Defaults:
+  `s-1vcpu-2gb` in `fra1` on Ubuntu 26.04.
+
 - `./deploy.sh destroy`: tears down the Hetzner server, firewall and SSH key
   after a typed confirmation (the disk — database included — is gone for good).
 - `common/scripts/restore-db.sh`: restore a `backup-db.sh` dump (drop +

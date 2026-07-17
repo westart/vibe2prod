@@ -9,9 +9,10 @@ vibe2prod is a push-to-deploy boilerplate: one command takes a fresh Hetzner Clo
 ## Commands
 
 ```sh
-./deploy.sh local      # run the full stack locally (Docker required; self-signed cert)
-./deploy.sh hetzner    # provision a Hetzner server + deploy (needs HCLOUD_TOKEN + hcloud CLI)
-./deploy.sh destroy    # delete the Hetzner server/firewall/SSH key (typed confirmation)
+./deploy.sh local           # run the full stack locally (Docker required; self-signed cert)
+./deploy.sh hetzner         # provision a Hetzner server + deploy (needs HCLOUD_TOKEN + hcloud CLI)
+./deploy.sh digitalocean    # provision a DigitalOcean droplet + deploy (needs doctl, authenticated)
+./deploy.sh destroy [hetzner|digitalocean]   # delete server/firewall/SSH key (typed confirmation)
 ```
 
 CI (`.github/workflows/ci.yml`) has a lint job and a smoke job. The lint checks, runnable locally:
@@ -31,10 +32,10 @@ The smoke job boots the real stack and requires `https://localhost/health` to re
 
 Two halves: **provisioning** (runs on the operator's machine) and the **stack** (runs on the server).
 
-Deploy flow: `deploy.sh hetzner` → loads/creates `.env`, generates `POSTGRES_PASSWORD` if empty (and writes it back to `.env`) → `providers/hetzner/provision.sh` creates SSH key, firewall, and server via hcloud → cloud-init runs `vibe2prod-bootstrap` on first boot (ufw, fail2ban, sshd hardening, Docker install, then clones `REPO_URL` to `/opt/vibe2prod` and runs `docker compose up`) → `deploy.sh` polls `https://$DOMAIN/health` until the app answers with a real Postgres round trip.
+Deploy flow: `deploy.sh <provider>` → loads/creates `.env`, generates `POSTGRES_PASSWORD` if empty (and writes it back to `.env`) → `providers/<provider>/provision.sh` creates SSH key, firewall, and server via the provider CLI (hcloud / doctl) → cloud-init runs `vibe2prod-bootstrap` on first boot (ufw, fail2ban, sshd hardening, Docker install, then clones `REPO_URL` to `/opt/vibe2prod` and runs `docker compose up`) → `deploy.sh` polls `https://$DOMAIN/health` until the app answers with a real Postgres round trip. Everything after provisioning is provider-independent (`deploy_with()` in deploy.sh).
 
-- `providers/hetzner/provision.sh` — idempotent; re-runs detect existing resources. **Contract: stdout is ONLY the server IP** (deploy.sh captures it); all logging goes to stderr. New providers must follow this pattern.
-- `providers/hetzner/cloud-init.yml` — a sed template: `__PLACEHOLDERS__` are substituted by `render_user_data()` in provision.sh using `|` as the sed delimiter. Values therefore must not contain `|`, and `.env` values must not contain spaces or quotes. Cloud-init runs exactly once, on first boot — changing it has no effect on an existing server (`hcloud server delete` to start over). Server-side logs: `/var/log/cloud-init-output.log`.
+- `providers/*/provision.sh` — idempotent; re-runs detect existing resources. **Contract: stdout is ONLY the server IP** (deploy.sh captures it); all logging goes to stderr. New providers must follow this pattern. DigitalOcean quirk: DO firewalls also filter OUTBOUND traffic — the outbound allow-all rules are required or first boot hangs on apt.
+- `providers/*/cloud-init.yml` — a sed template: `__PLACEHOLDERS__` are substituted by `render_user_data()` in provision.sh using `|` as the sed delimiter. Values therefore must not contain `|`, and `.env` values must not contain spaces or quotes. The hetzner and digitalocean files are intentionally identical except for the public-IP metadata endpoint — keep them in sync. Cloud-init runs exactly once, on first boot — changing it has no effect on an existing server (delete the server to start over). Server-side logs: `/var/log/cloud-init-output.log`.
 - `common/` — everything deployed to the server. `docker-compose.yml` defines traefik/app/db; `DOMAIN=auto` is rewritten to `<ip-with-dashes>.sslip.io` by the bootstrap. `scripts/update.sh` is the deployment pipeline (git pull + build + swap + post-swap health check, run on the server); `scripts/backup-db.sh` is the cron-ready pg_dump and `scripts/restore-db.sh` its counterpart (drop + recreate + import).
 - `common/app/` — throwaway demo app (plain `node:http` + `pg`); users replace it with their own, keeping a Dockerfile that listens on port 3000. It receives `DATABASE_URL` and should implement `/health` (the deploy script polls it).
 
@@ -56,4 +57,4 @@ These are encoded in code comments and were each the result of a real failure:
 - `.env` is gitignored and may hold real credentials; `.env.example` is the documented template — keep the two in sync when adding variables, and remember new cloud-init placeholders need a matching sed line in `render_user_data()`.
 - Comment style: comments explain *why* (the failure mode being avoided), not what.
 - Versioning: Keep a Changelog format in `CHANGELOG.md`, SemVer tags (`v*` triggers CI). Update `[Unreleased]` when adding user-visible changes.
-- Roadmap is tracked as GitHub issues; the next planned provider is DigitalOcean following the `providers/hetzner/` pattern.
+- Roadmap is tracked as GitHub issues; providers so far: Hetzner, DigitalOcean. New providers follow the `providers/hetzner/` pattern (provision.sh stdout contract + per-provider cloud-init).
