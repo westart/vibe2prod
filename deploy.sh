@@ -24,6 +24,7 @@ vibe2prod — from a fresh cloud account to a live HTTPS app in one command.
 Usage:
   ./deploy.sh hetzner   Provision a Hetzner Cloud server and deploy the stack
   ./deploy.sh local     Run the stack locally with docker compose
+  ./deploy.sh destroy   Delete the Hetzner server, firewall and SSH key
   ./deploy.sh help      Show this help
 
 Configuration lives in .env (created from .env.example on first run).
@@ -120,7 +121,13 @@ cmd_hetzner() {
 
   info "Waiting for cloud-init to harden the box and start the stack (usually 3-4 min)..."
   if ! wait_for_health "https://$domain/health" --resolve "$domain:443:$server_ip"; then
-    fail "App not healthy after $((DEPLOY_TIMEOUT / 60)) min. Debug with: ssh deploy@$server_ip 'sudo tail -n 50 /var/log/cloud-init-output.log'"
+    # Fetch the diagnosis for the user instead of telling them to go get it:
+    # by this point the box is usually reachable and the answer is in the log.
+    warn "App not healthy after $((DEPLOY_TIMEOUT / 60)) min. Fetching the cloud-init log from the server..."
+    ssh -o ConnectTimeout=10 -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+      "deploy@$server_ip" 'sudo tail -n 50 /var/log/cloud-init-output.log' >&2 \
+      || warn "Could not reach the server over SSH. Inspect it manually: ssh deploy@$server_ip"
+    fail "Deploy failed. Full log on the server: /var/log/cloud-init-output.log"
   fi
 
   elapsed=$(( $(date +%s) - start ))
@@ -161,10 +168,54 @@ cmd_local() {
   info "─────────────────────────────────────────────"
 }
 
+cmd_destroy() {
+  require_cmd hcloud "Install it: https://github.com/hetznercloud/cli#installation"
+  hcloud server list >/dev/null 2>&1 \
+    || fail "hcloud is not authenticated. Export HCLOUD_TOKEN or run 'hcloud context create vibe2prod'."
+
+  load_env
+  local server_name="${SERVER_NAME:-vibe2prod}"
+  local firewall_name="${FIREWALL_NAME:-$server_name}"
+  local ssh_key_name="${SSH_KEY_NAME:-vibe2prod}"
+
+  warn "This deletes the following Hetzner resources — the server's disk and"
+  warn "EVERYTHING on it (database included) are gone for good:"
+  warn "  server   : $server_name"
+  warn "  firewall : $firewall_name"
+  warn "  ssh key  : $ssh_key_name"
+  warn "Backups live on the server too — copy them off first if you need them."
+  local answer
+  # The typed name is the confirmation: pressing enter on a default is too
+  # easy an accident for an irreversible delete.
+  read -r -p "Type the server name to confirm: " answer
+  [[ "$answer" == "$server_name" ]] || fail "Confirmation did not match '$server_name' — nothing deleted."
+
+  if hcloud server describe "$server_name" >/dev/null 2>&1; then
+    info "Deleting server '$server_name'"
+    hcloud server delete "$server_name"
+  else
+    warn "Server '$server_name' not found — skipping"
+  fi
+  if hcloud firewall describe "$firewall_name" >/dev/null 2>&1; then
+    info "Deleting firewall '$firewall_name'"
+    hcloud firewall delete "$firewall_name"
+  else
+    warn "Firewall '$firewall_name' not found — skipping"
+  fi
+  if hcloud ssh-key describe "$ssh_key_name" >/dev/null 2>&1; then
+    info "Deleting SSH key '$ssh_key_name'"
+    hcloud ssh-key delete "$ssh_key_name"
+  else
+    warn "SSH key '$ssh_key_name' not found — skipping"
+  fi
+  info "Done. Re-run ./deploy.sh hetzner to start from scratch."
+}
+
 main() {
   case "${1:-help}" in
     hetzner) cmd_hetzner ;;
     local)   cmd_local ;;
+    destroy) cmd_destroy ;;
     help|-h|--help) usage ;;
     *) usage; fail "Unknown command: $1" ;;
   esac

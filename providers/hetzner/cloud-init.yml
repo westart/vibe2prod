@@ -100,6 +100,19 @@ write_files:
       set -euo pipefail
       export DEBIAN_FRONTEND=noninteractive
 
+      # A single network hiccup during first boot would otherwise kill the
+      # whole deploy (set -e) and force a server recreate — retry the steps
+      # that talk to the network.
+      retry() {
+        local attempt
+        for attempt in 1 2 3; do
+          if "$@"; then return 0; fi
+          echo "[retry] attempt $attempt/3 failed: $*" >&2
+          sleep $((attempt * 5))
+        done
+        return 1
+      }
+
       # --- firewall ---------------------------------------------------------
       ufw default deny incoming
       ufw default allow outgoing
@@ -113,14 +126,15 @@ write_files:
 
       # --- Docker Engine + compose plugin (official Docker apt repo) --------
       install -m 0755 -d /etc/apt/keyrings
-      curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+      retry curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
       chmod a+r /etc/apt/keyrings/docker.asc
       arch="$(dpkg --print-architecture)"
+      # shellcheck disable=SC1091  # /etc/os-release exists only on the target box
       codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
       echo "deb [arch=$arch signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $codename stable" \
         > /etc/apt/sources.list.d/docker.list
-      apt-get update -qq
-      apt-get install -y -qq docker-ce docker-ce-cli containerd.io \
+      retry apt-get update -qq
+      retry apt-get install -y -qq docker-ce docker-ce-cli containerd.io \
         docker-buildx-plugin docker-compose-plugin
       usermod -aG docker deploy
 
@@ -132,13 +146,13 @@ write_files:
       repo_url="$(grep '^REPO_URL=' /root/vibe2prod.env | cut -d= -f2-)"
       git_ref="$(grep '^GIT_REF=' /root/vibe2prod.env | cut -d= -f2-)"
 
-      git clone --depth 1 --branch "$git_ref" "$repo_url" /opt/vibe2prod
+      retry git clone --depth 1 --branch "$git_ref" "$repo_url" /opt/vibe2prod
       mv /root/vibe2prod.env /opt/vibe2prod/.env
 
       # No domain configured? Fall back to sslip.io on the public IP:
       # <ip-with-dashes>.sslip.io resolves to the IP, no DNS setup needed.
       if grep -q '^DOMAIN=auto$' /opt/vibe2prod/.env; then
-        ip="$(curl -fsS http://169.254.169.254/hetzner/v1/metadata/public-ipv4)"
+        ip="$(retry curl -fsS http://169.254.169.254/hetzner/v1/metadata/public-ipv4)"
         domain="$(printf '%s' "$ip" | tr '.' '-').sslip.io"
         sed -i "s/^DOMAIN=auto$/DOMAIN=$domain/" /opt/vibe2prod/.env
       fi
